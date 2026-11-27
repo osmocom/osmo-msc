@@ -499,9 +499,14 @@ int vlr_subscr_alloc_tmsi(struct vlr_subscr *vsub)
 			return rc;
 		}
 
-		if (!llist_empty(&vlr->cfg.nri_ranges->entries)) {
+		/* NRI bitlen 0 means that NRI is not used (3GPP TS 23.236) */
+		if (vlr->cfg.nri_bitlen && !llist_empty(&vlr->cfg.nri_ranges->entries)) {
 			int16_t nri_v;
-			osmo_tmsi_nri_v_limit_by_ranges(&tmsi, vlr->cfg.nri_ranges, vlr->cfg.nri_bitlen);
+			if (osmo_tmsi_nri_v_limit_by_ranges(&tmsi, vlr->cfg.nri_ranges, vlr->cfg.nri_bitlen)) {
+				LOGVLR(LOGL_ERROR, "No NRI from range [%s] fits NRI bitlen %u, cannot allocate a TMSI\n",
+				       osmo_nri_ranges_to_str_c(OTC_SELECT, vlr->cfg.nri_ranges), vlr->cfg.nri_bitlen);
+				return -1;
+			}
 			osmo_tmsi_nri_v_get(&nri_v, tmsi, vlr->cfg.nri_bitlen);
 			LOGVLR(LOGL_DEBUG, "New NRI from range [%s] = 0x%x --> TMSI 0x%08x\n",
 			     osmo_nri_ranges_to_str_c(OTC_SELECT, vlr->cfg.nri_ranges), nri_v, tmsi);

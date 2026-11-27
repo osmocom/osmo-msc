@@ -21,6 +21,8 @@
  *
  */
 
+#include <osmocom/gsm/gsm23236.h>
+
 #include "msc_vlr_tests.h"
 
 static void test_no_authen()
@@ -963,6 +965,47 @@ static void test_no_authen_subscr_expire()
 	comment_end();
 }
 
+static void test_no_authen_tmsi_nri_no_fit(void)
+{
+	struct osmo_nri_range nri_range = { .first = 300, .last = 400 };
+
+	rx_from_ran = OSMO_RAT_GERAN_A;
+
+	comment_start();
+
+	net->vlr->cfg.assign_tmsi = true;
+	net->vlr->cfg.nri_bitlen = 8;
+	OSMO_ASSERT(osmo_nri_ranges_add(net->vlr->cfg.nri_ranges, &nri_range) == 0);
+
+	btw("NRI range 300..400 does not fit NRI bitlen 8");
+
+	btw("Location Update request causes a GSUP LU request to HLR");
+	lu_result_sent = RES_NONE;
+	gsup_expect_tx("04010809710000004026f0" CN_DOMAIN VLR_TO_HLR);
+	ms_sends_msg("050802008168000130089910070000006402");
+	OSMO_ASSERT(gsup_tx_confirmed);
+	VERBOSE_ASSERT(lu_result_sent, == RES_NONE, "%d");
+
+	btw("HLR sends _INSERT_DATA_REQUEST, VLR responds with _INSERT_DATA_RESULT");
+	gsup_rx("10010809710000004026f00804036470f1" HLR_TO_VLR,
+		"12010809710000004026f0" VLR_TO_HLR);
+	VERBOSE_ASSERT(lu_result_sent, == RES_NONE, "%d");
+
+	btw("HLR also sends GSUP _UPDATE_LOCATION_RESULT, no TMSI can be allocated, LU is rejected");
+	expect_bssap_clear();
+	gsup_rx("06010809710000004026f0" HLR_TO_VLR, NULL);
+	VERBOSE_ASSERT(lu_result_sent, == RES_REJECT, "%d");
+	VERBOSE_ASSERT(bssap_clear_sent, == true, "%d");
+
+	ran_sends_clear_complete();
+	EXPECT_CONN_COUNT(0);
+
+	OSMO_ASSERT(osmo_nri_ranges_del(net->vlr->cfg.nri_ranges, &nri_range) == 0);
+	net->vlr->cfg.nri_bitlen = OSMO_NRI_BITLEN_DEFAULT;
+	clear_vlr();
+	comment_end();
+}
+
 msc_vlr_test_func_t msc_vlr_tests[] = {
 	test_no_authen,
 	test_no_authen_tmsi,
@@ -973,5 +1016,6 @@ msc_vlr_test_func_t msc_vlr_tests[] = {
 	test_no_authen_imeisv_tmsi,
 	test_no_authen_imeisv_tmsi_imei,
 	test_no_authen_subscr_expire,
+	test_no_authen_tmsi_nri_no_fit,
 	NULL
 };
