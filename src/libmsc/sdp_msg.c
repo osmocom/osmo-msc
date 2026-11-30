@@ -461,7 +461,7 @@ static int sdp_parse_connection_info(struct sdp_msg *sdp, const char *src)
 {
 	char ipv[10];
 	char addr_str[INET6_ADDRSTRLEN];
-	if (sscanf(src, "IN %s %s", ipv, addr_str) < 2)
+	if (sscanf(src, "IN %9s %45s", ipv, addr_str) < 2)
 		return -EINVAL;
 
 	/* supporting only IPv4 */
