@@ -325,6 +325,7 @@ static void _proc_arq_vlr_node2(struct osmo_fsm_inst *fi)
 	if (!auth_ciph_sec_ctx_use(vsub, par->key_seq)) {
 		LOGPFSML(fi, LOGL_ERROR, "Cannot start ciphering, auth tuple not available, even when it should!\n");
 		proc_arq_fsm_done(fi, GSM48_REJECT_NETWORK_FAILURE);
+		return;
 	}
 
 	if (vlr_set_ciph_mode(vsub->vlr, fi, par->msc_conn_ref,
