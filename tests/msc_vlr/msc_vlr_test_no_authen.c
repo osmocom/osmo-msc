@@ -1006,6 +1006,38 @@ static void test_no_authen_tmsi_nri_no_fit(void)
 	comment_end();
 }
 
+static void test_no_authen_isd_pdp_info(void)
+{
+	struct vlr_subscr *vsub;
+	const char *imsi = "901700000004620";
+
+	comment_start();
+
+	btw("Create a subscriber in the VLR, no LU is needed to test InsertSubscriberData");
+	vsub = vlr_subscr_find_or_create_by_imsi(net->vlr, imsi, __func__, NULL);
+	OSMO_ASSERT(vsub);
+
+	btw("HLR sends _INSERT_DATA_REQUEST with PDP info: without QoS, with too long QoS, with valid QoS");
+	gsup_rx("10010809710000004026f00804036470f1"
+		/* PDP info: context id 1, APN "internet", no QoS profile */
+		"050e" "100101" "120908696e7465726e6574"
+		/* PDP info: context id 2, APN "internet", QoS profile of 21 octets (too long) */
+		"0525" "100102" "120908696e7465726e6574"
+		"1315" "000102030405060708090a0b0c0d0e0f1011121314"
+		/* PDP info: context id 3, APN "internet", QoS profile of 3 octets */
+		"0513" "100103" "120908696e7465726e6574" "13030e9396"
+		HLR_TO_VLR,
+		"12010809710000004026f0" VLR_TO_HLR);
+
+	btw("PDP info with too long QoS profile is ignored, the other two are stored");
+	VERBOSE_ASSERT(llist_count(&vsub->ps.pdp_list), == 2, "%d");
+
+	vlr_subscr_put(vsub, __func__);
+	EXPECT_CONN_COUNT(0);
+	clear_vlr();
+	comment_end();
+}
+
 msc_vlr_test_func_t msc_vlr_tests[] = {
 	test_no_authen,
 	test_no_authen_tmsi,
@@ -1017,5 +1049,6 @@ msc_vlr_test_func_t msc_vlr_tests[] = {
 	test_no_authen_imeisv_tmsi_imei,
 	test_no_authen_subscr_expire,
 	test_no_authen_tmsi_nri_no_fit,
+	test_no_authen_isd_pdp_info,
 	NULL
 };

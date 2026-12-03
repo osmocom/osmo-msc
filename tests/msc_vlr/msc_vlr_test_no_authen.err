@@ -3149,3 +3149,26 @@ DMSC msc_a(IMSI-901700000004620:MSISDN-46071:GERAN-A:LU){MSC_A_ST_RELEASED}: Dea
   llist_count(&msub_list) == 0
 ===== test_no_authen_tmsi_nri_no_fit: SUCCESS
 
+===== test_no_authen_isd_pdp_info
+- Create a subscriber in the VLR, no LU is needed to test InsertSubscriberData
+DVLR VLR subscr unknown + test_no_authen_isd_pdp_info: now used by 1 (test_no_authen_isd_pdp_info)
+DVLR set IMSI on subscriber; IMSI=901700000004620 id=901700000004620
+DVLR New subscr, IMSI: 901700000004620
+- HLR sends _INSERT_DATA_REQUEST with PDP info: without QoS, with too long QoS, with valid QoS
+<-- GSUP rx OSMO_GSUP_MSGT_INSERT_DATA_REQUEST: 10010809710000004026f00804036470f1050e100101120908696e7465726e65740525100102120908696e7465726e65741315000102030405060708090a0b0c0d0e0f10111213140513100103120908696e7465726e657413030e93960a0101
+DVLR VLR subscr IMSI-901700000004620 + vlr_gsup_rx: now used by 2 (test_no_authen_isd_pdp_info,vlr_gsup_rx)
+DVLR IMSI:901700000004620 has MSISDN:46071
+DVLR SUBSCR(IMSI-901700000004620:MSISDN-46071) Will set PDP info, context id = 1, APN = 08 69 6e 74 65 72 6e 65 74 
+DVLR SUBSCR(IMSI-901700000004620:MSISDN-46071) QoS info too long (21)
+DVLR SUBSCR(IMSI-901700000004620:MSISDN-46071) Will set PDP info, context id = 3, APN = 08 69 6e 74 65 72 6e 65 74 
+DMSC msub(unknown) VLR: update for IMSI=901700000004620 (MSISDN=46071) (NO CONN!)
+GSUP --> HLR: OSMO_GSUP_MSGT_INSERT_DATA_RESULT: 12010809710000004026f00a0101
+DVLR VLR subscr IMSI-901700000004620:MSISDN-46071 - vlr_gsup_rx: now used by 1 (test_no_authen_isd_pdp_info)
+<-- GSUP rx OSMO_GSUP_MSGT_INSERT_DATA_REQUEST: vlr_gsupc_read_cb() returns 0
+- PDP info with too long QoS profile is ignored, the other two are stored
+  llist_count(&vsub->ps.pdp_list) == 2
+DVLR VLR subscr IMSI-901700000004620:MSISDN-46071 - test_no_authen_isd_pdp_info: now used by 0 (-)
+DVLR SUBSCR(IMSI-901700000004620:MSISDN-46071) freeing VLR subscr (max total use count was 2)
+  llist_count(&msub_list) == 0
+===== test_no_authen_isd_pdp_info: SUCCESS
+
