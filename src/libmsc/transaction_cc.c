@@ -94,6 +94,32 @@ void trans_cc_filter_set_ms_from_bc(struct gsm_trans *trans, const struct gsm_mn
 	}
 }
 
+/* On UTRAN, replace the MS codecs set from the Bearer Capability, which lists GERAN codecs only, with those from the
+ * Supported Codec List IE value (val == NULL if absent). Without a UMTS entry, use the default UMTS codec, AMR.
+ * 3GPP TS 24.008 5.2.1.11 */
+void trans_cc_filter_set_ms_from_supported_codec_list(struct gsm_trans *trans, enum osmo_rat_type ran_type,
+						       const uint8_t *val, unsigned int len)
+{
+	struct sdp_audio_codecs *ms = &trans->cc.codecs.ms;
+	int rc;
+
+	if (ran_type != OSMO_RAT_UTRAN_IU)
+		return;
+	if (trans->bearer_cap.transfer != GSM48_BCAP_ITCAP_SPEECH)
+		return;
+
+	*ms = (struct sdp_audio_codecs){0};
+	if (val) {
+		rc = sdp_audio_codecs_from_supported_codec_list(ms, GSM48_SUPP_CODEC_SYSID_UMTS, val, len);
+		if (rc < 0)
+			LOG_TRANS(trans, LOGL_NOTICE, "No valid UMTS entry in Supported Codec List (rc=%d)\n", rc);
+	}
+
+	/* Default UMTS codec */
+	if (!ms->count)
+		sdp_audio_codecs_add_speech_ver(ms, GSM48_BCAP_SV_AMR_F);
+}
+
 void trans_cc_set_remote_from_bc(struct gsm_trans *trans, const struct gsm_mncc_bearer_cap *bcap)
 {
 	trans->cc.remote.audio_codecs = (struct sdp_audio_codecs){0};

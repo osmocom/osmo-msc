@@ -20,6 +20,7 @@
  * You should have received a copy of the GNU Affero General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
+#include <errno.h>
 #include <string.h>
 
 #include <osmocom/gsm/mncc.h>
@@ -444,6 +445,51 @@ void sdp_audio_codecs_from_bearer_cap(struct sdp_audio_codecs *ac, const struct 
 			break;
 		sdp_audio_codecs_add_speech_ver(ac, bc->speech_ver[i]);
 	}
+}
+
+/* UMTS Codec Types and their bit in the Supported Codec List bitmap, 3GPP TS 26.103 Section 6.2 */
+static const struct {
+	unsigned int bit;
+	enum gsm48_bcap_speech_ver speech_ver;
+} supported_codec_list_umts[] = {
+	{ 5, GSM48_BCAP_SV_AMR_F },	/* UMTS_AMR */
+	{ 6, GSM48_BCAP_SV_AMR_F },	/* UMTS_AMR_2 */
+	{ 10, GSM48_BCAP_SV_AMR_FW },	/* UMTS_AMR-WB */
+};
+
+/* Add the UMTS codecs of the sysid entry in a Supported Codec List IE value, 3GPP TS 24.008 10.5.4.32.
+ * Return 0 on success, -ENOENT if there is no entry for sysid, -EINVAL if the IE is malformed. */
+int sdp_audio_codecs_from_supported_codec_list(struct sdp_audio_codecs *ac, uint8_t sysid,
+					       const uint8_t *val, unsigned int len)
+{
+	unsigned int pos = 0;
+
+	while (pos + 2 <= len) {
+		uint8_t entry_sysid = val[pos];
+		uint8_t bitmap_len = val[pos + 1];
+		const uint8_t *bitmap = &val[pos + 2];
+
+		if (pos + 2 + bitmap_len > len)
+			return -EINVAL;
+		pos += 2 + bitmap_len;
+
+		if (entry_sysid != sysid)
+			continue;
+
+		if (sysid == GSM48_SUPP_CODEC_SYSID_UMTS) {
+			unsigned int i;
+			for (i = 0; i < ARRAY_SIZE(supported_codec_list_umts); i++) {
+				unsigned int bit = supported_codec_list_umts[i].bit;
+				/* A one octet bitmap supports none of the codec types 8..15, 3GPP TS 24.008 10.5.4.32 */
+				if (bit / 8 >= bitmap_len)
+					break;
+				if (bitmap[bit / 8] & (1 << (bit % 8)))
+					sdp_audio_codecs_add_speech_ver(ac, supported_codec_list_umts[i].speech_ver);
+			}
+		}
+		return 0;
+	}
+	return pos == len ? -ENOENT : -EINVAL;
 }
 
 /* Append an entry for the given sdp_audio_codec to the gsm0808_speech_codec_list.

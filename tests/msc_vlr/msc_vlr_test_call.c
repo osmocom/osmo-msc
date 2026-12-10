@@ -459,6 +459,138 @@ static void test_call_mt()
 	comment_end();
 }
 
+static void test_call_mt_utran_supported_codec_list(void)
+{
+	struct gsm_mncc mncc = {
+		.imsi = IMSI,
+		.callref = 0x423,
+		.fields = MNCC_F_BEARER_CAP,
+		.bearer_cap = {
+			.speech_ver = {
+				GSM48_BCAP_SV_AMR_F,
+				GSM48_BCAP_SV_EFR,
+				GSM48_BCAP_SV_FR,
+				GSM48_BCAP_SV_AMR_H,
+				GSM48_BCAP_SV_HR,
+				-1 },
+		},
+		/* Same MNCC setup as test_call_mt() */
+		.sdp = "v=0\r\n"
+		       "o=OsmoMSC 0 0 IN IP4 10.23.23.1\r\n"
+		       "s=GSM Call\r\n"
+		       "c=IN IP4 10.23.23.1\r\n"
+		       "t=0 0\r\n"
+		       "m=audio 23 RTP/AVP 112\r\n"
+		       "a=rtpmap:112 AMR/8000\r\n"
+		       "a=fmtp:112 octet-align=1\r\n"
+		       "a=ptime:20\r\n",
+	};
+
+	struct gsm_mncc_rtp mncc_rtp = {
+		.callref = 0x423,
+	};
+
+	comment_start();
+
+	fake_time_start();
+
+	lu_utran_tmsi();
+
+	BTW("after a while, MNCC asks us to setup a call, causing Paging");
+
+	paging_expect_imsi(IMSI);
+	paging_sent = false;
+	mncc_sends_to_cc(MNCC_SETUP_REQ, &mncc);
+	mncc.sdp[0] = '\0';
+
+	VERBOSE_ASSERT(paging_sent, == true, "%d");
+
+	btw("MS replies with Paging Response, and VLR sends Auth Request");
+	auth_request_sent = false;
+	auth_request_expect_rand = "c187a53a5e6b9d573cac7c74451fd46d";
+	auth_request_expect_autn = "1843a645b98d00005b2d666af46c45d9";
+	ms_sends_msg("062707"
+		     "03575886" /* classmark 2 */
+		     "089910070000106005" /* IMSI */);
+	VERBOSE_ASSERT(auth_request_sent, == true, "%d");
+
+	btw("MS sends Authen Response, VLR accepts and sends SecurityModeControl");
+	expect_security_mode_ctrl(NULL, "1159ec926a50e98c034a6b7d7c9f418d");
+	ms_sends_msg("0554" "7db47cf7" "2104" "f81e4dc7"); /* 2nd vector's res, s.a. */
+	VERBOSE_ASSERT(security_mode_ctrl_sent, == true, "%d");
+
+	btw("MS sends SecurityModeControl acceptance, VLR accepts, sends CC Setup");
+	dtap_expect_tx("0305" /* CC: Setup */ "04 01 a0" /* Bearer Cap, TS 24.008 § D.1.2 (OS#6657) */);
+	ms_sends_security_mode_complete(1);
+
+	btw("MS confirms call, we create a RAN-side RTP and forward MNCC_CALL_CONF_IND");
+	expect_crcx(RTP_TO_CN);
+	expect_crcx(RTP_TO_RAN);
+	cc_to_mncc_expect_tx(IMSI, MNCC_CALL_CONF_IND);
+	ms_sends_msg("8348" /* CC: Call Confirmed */
+		     "0401a0" /* Bearer Capability: full rate only, GSM FR */
+		     "15020101" /* Call Control Capabilities */
+		     "4004" "04026000" /* Supported Codec List, UMTS: AMR 2 | AMR */);
+	OSMO_ASSERT(crcx_scheduled(RTP_TO_CN));
+	OSMO_ASSERT(crcx_scheduled(RTP_TO_RAN));
+	OSMO_ASSERT(cc_to_mncc_tx_confirmed);
+
+	btw("MGW acknowledges the CRCX to RAN, triggering Assignment");
+	expect_iu_rab_assignment();
+	crcx_ok(RTP_TO_RAN);
+	OSMO_ASSERT(iu_rab_assignment_sent);
+
+	btw("Assignment completes, triggering CRCX to CN");
+	expect_crcx(RTP_TO_CN);
+	ms_sends_assignment_complete("AMR");
+
+	btw("MNCC sends MNCC_RTP_CREATE, which first waits for the CN side RTP");
+	mncc_sends_to_cc(MNCC_RTP_CREATE, &mncc_rtp);
+
+	btw("When the CN side RTP address is known, ack MNCC_RTP_CREATE with full SDP");
+	cc_to_mncc_expect_tx("", MNCC_RTP_CREATE);
+	crcx_ok(RTP_TO_CN);
+	OSMO_ASSERT(cc_to_mncc_tx_confirmed);
+
+	fake_time_passes(1, 23);
+
+	cc_to_mncc_expect_tx("", MNCC_ALERT_IND);
+	ms_sends_msg("8381" /* CC: Alerting */);
+	OSMO_ASSERT(cc_to_mncc_tx_confirmed);
+
+	fake_time_passes(1, 23);
+
+	cc_to_mncc_expect_tx(IMSI, MNCC_SETUP_CNF);
+	ms_sends_msg("83c7" /* CC: Connect */);
+	OSMO_ASSERT(cc_to_mncc_tx_confirmed);
+
+	dtap_expect_tx("030f" /* CC: Connect Acknowledge */);
+	mncc_sends_to_cc(MNCC_SETUP_COMPL_REQ, &mncc);
+
+	BTW("RTP stream goes ahead, not shown here.");
+	fake_time_passes(123, 45);
+
+	BTW("Call ends");
+	cc_to_mncc_expect_tx("", MNCC_DISC_IND);
+	ms_sends_msg("832502e090" /* CC: Disconnect, cause: Normal Call Clearing */);
+	OSMO_ASSERT(cc_to_mncc_tx_confirmed);
+
+	dtap_expect_tx("032d" /* CC: Release */);
+	mncc_sends_to_cc(MNCC_REL_REQ, &mncc);
+	OSMO_ASSERT(dtap_tx_confirmed);
+
+	cc_to_mncc_expect_tx("", MNCC_REL_CNF);
+	expect_iu_release();
+	ms_sends_msg("836a" /* CC: Release Complete */);
+	OSMO_ASSERT(cc_to_mncc_tx_confirmed);
+	OSMO_ASSERT(iu_release_sent);
+
+	ran_sends_clear_complete();
+	EXPECT_CONN_COUNT(0);
+	clear_vlr();
+	comment_end();
+}
+
 static void test_call_mt2()
 {
 	struct gsm_mncc mncc = {
@@ -778,6 +910,111 @@ static void test_call_mo_to_unknown_timeout()
 	ran_sends_clear_complete();
 	EXPECT_CONN_COUNT(0);
 	clear_vlr();
+	comment_end();
+}
+
+/* UTRAN MO call with a GSM FR only Bearer Capability (no octet 3a). AMR must still be assigned, from the Supported
+ * Codec List or as the default UMTS codec, 3GPP TS 24.008 5.2.1.11 */
+static void mo_call_utran_bcap_without_umts_codecs(const char *cc_setup_hex)
+{
+	struct gsm_mncc mncc = {
+		.imsi = IMSI,
+	};
+	struct gsm_mncc_rtp mncc_rtp = {};
+
+	fake_time_start();
+
+	lu_utran_tmsi();
+
+	BTW("after a while, a new conn sends a CM Service Request. VLR responds with Auth Req, 2nd auth vector");
+	auth_request_sent = false;
+	auth_request_expect_rand = "c187a53a5e6b9d573cac7c74451fd46d";
+	auth_request_expect_autn = "1843a645b98d00005b2d666af46c45d9";
+	cm_service_result_sent = RES_NONE;
+	ms_sends_msg("052471"
+		     "03575886" /* classmark 2 */
+		     "089910070000106005" /* IMSI */);
+	VERBOSE_ASSERT(auth_request_sent, == true, "%d");
+
+	btw("MS sends Authen Response, VLR accepts and sends SecurityModeControl");
+	expect_security_mode_ctrl(NULL, "1159ec926a50e98c034a6b7d7c9f418d");
+	ms_sends_msg("0554" "7db47cf7" "2104" "f81e4dc7"); /* 2nd vector's res, s.a. */
+	VERBOSE_ASSERT(security_mode_ctrl_sent, == true, "%d");
+
+	btw("MS sends SecurityModeControl acceptance, VLR accepts");
+	ms_sends_security_mode_complete(1);
+
+	BTW("a call is initiated, the Bearer Capability lists no UMTS codec");
+	expect_crcx(RTP_TO_CN);
+	expect_crcx(RTP_TO_RAN);
+	ms_sends_msg(cc_setup_hex);
+	OSMO_ASSERT(crcx_scheduled(RTP_TO_CN));
+	OSMO_ASSERT(crcx_scheduled(RTP_TO_RAN));
+
+	cc_to_mncc_expect_tx(IMSI, MNCC_SETUP_IND);
+	crcx_ok(RTP_TO_CN);
+	OSMO_ASSERT(cc_to_mncc_tx_confirmed);
+	mncc.callref = mncc_rtp.callref = cc_to_mncc_tx_got_callref;
+
+	mncc_sends_to_cc(MNCC_RTP_CREATE, &mncc_rtp);
+
+	btw("MGW acknowledges the CRCX, the RAB Assignment is sent despite the GSM FR only Bearer Capability");
+	expect_iu_rab_assignment();
+	crcx_ok(RTP_TO_RAN);
+	OSMO_ASSERT(iu_rab_assignment_sent);
+
+	cc_to_mncc_expect_tx("", MNCC_RTP_CREATE);
+	ms_sends_assignment_complete("AMR");
+	OSMO_ASSERT(cc_to_mncc_tx_confirmed);
+
+	BTW("Call ends");
+	dtap_expect_tx("832d" /* CC: Release */);
+	mncc_sends_to_cc(MNCC_REL_REQ, &mncc);
+	OSMO_ASSERT(dtap_tx_confirmed);
+
+	cc_to_mncc_expect_tx("", MNCC_REL_CNF);
+	expect_iu_release();
+	ms_sends_msg("036a" /* CC: Release Complete */);
+	OSMO_ASSERT(cc_to_mncc_tx_confirmed);
+	OSMO_ASSERT(iu_release_sent);
+
+	ran_sends_clear_complete();
+	EXPECT_CONN_COUNT(0);
+	clear_vlr();
+}
+
+static void test_call_mo_utran_supported_codec_list(void)
+{
+	comment_start();
+	mo_call_utran_bcap_without_umts_codecs("0385" /* CC, seq = 2 -> 0x80 | CC Setup = 0x5 */
+					       "0401a0" /* Bearer Capability: full rate only, GSM FR */
+					       "5e038121f3" /* Called Number BCD */
+					       "15020101" /* CC Capabilities */
+					       "4004" /* Supported Codec List */
+						 "04026000" /* UMTS: AMR 2 | AMR */);
+	comment_end();
+}
+
+static void test_call_mo_utran_stream_id_and_supported_codec_list(void)
+{
+	comment_start();
+	mo_call_utran_bcap_without_umts_codecs("0385" /* CC, seq = 2 -> 0x80 | CC Setup = 0x5 */
+					       "0401a0" /* Bearer Capability: full rate only, GSM FR */
+					       "5e038121f3" /* Called Number BCD */
+					       "15020101" /* CC Capabilities */
+					       "2d0101" /* Stream Identifier */
+					       "4004" /* Supported Codec List */
+						 "04026000" /* UMTS: AMR 2 | AMR */);
+	comment_end();
+}
+
+static void test_call_mo_utran_default_codec(void)
+{
+	comment_start();
+	mo_call_utran_bcap_without_umts_codecs("0385" /* CC, seq = 2 -> 0x80 | CC Setup = 0x5 */
+					       "0401a0" /* Bearer Capability: full rate only, GSM FR */
+					       "5e038121f3" /* Called Number BCD */
+					       "15020101" /* CC Capabilities */);
 	comment_end();
 }
 
@@ -1641,5 +1878,9 @@ msc_vlr_test_func_t msc_vlr_tests[] = {
 	test_call_mo_to_unknown,
 	test_call_mo_to_unknown_timeout,
 	test_codecs,
+	test_call_mo_utran_supported_codec_list,
+	test_call_mo_utran_stream_id_and_supported_codec_list,
+	test_call_mo_utran_default_codec,
+	test_call_mt_utran_supported_codec_list,
 	NULL
 };

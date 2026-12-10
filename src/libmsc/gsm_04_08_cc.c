@@ -577,6 +577,20 @@ static void gsm48_start_cc_timer(struct gsm_trans *trans, int current,
 	trans->cc.Tcurrent = current;
 }
 
+static void cc_filter_set_ms_from_supported_codec_list(struct gsm_trans *trans, const struct tlv_parsed *tp)
+{
+	const uint8_t *val = NULL;
+	unsigned int len = 0;
+
+	if (!trans->msc_a)
+		return;
+	if (TLVP_PRESENT(tp, GSM48_IE_SUPP_CODEC_LST)) {
+		val = TLVP_VAL(tp, GSM48_IE_SUPP_CODEC_LST);
+		len = TLVP_LEN(tp, GSM48_IE_SUPP_CODEC_LST);
+	}
+	trans_cc_filter_set_ms_from_supported_codec_list(trans, trans->msc_a->c.ran->type, val, len);
+}
+
 static int gsm48_cc_rx_setup(struct gsm_trans *trans, struct msgb *msg)
 {
 	struct gsm48_hdr *gh = msgb_l3(msg);
@@ -699,6 +713,7 @@ static int gsm48_cc_rx_setup(struct gsm_trans *trans, struct msgb *msg)
 	trans_cc_filter_set_bss(trans, trans->msc_a);
 	if (setup.fields & MNCC_F_BEARER_CAP)
 		trans_cc_filter_set_ms_from_bc(trans, &trans->bearer_cap);
+	cc_filter_set_ms_from_supported_codec_list(trans, &tp);
 	trans_cc_filter_run(trans);
 
 	LOG_TRANS(trans, setup.emergency ? LOGL_NOTICE : LOGL_INFO, "%sSETUP to %s\n",
@@ -1110,6 +1125,7 @@ static int gsm48_cc_rx_call_conf(struct gsm_trans *trans, struct msgb *msg)
 		 * Store in codecs filter. */
 		trans_cc_filter_set_ms_from_bc(trans, &call_conf.bearer_cap);
 	}
+	cc_filter_set_ms_from_supported_codec_list(trans, &tp);
 
 	/* cause */
 	if (TLVP_PRESENT(&tp, GSM48_IE_CAUSE)) {
