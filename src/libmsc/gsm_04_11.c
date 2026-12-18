@@ -491,6 +491,7 @@ static int gsm340_rx_tpdu(struct gsm_trans *trans, struct msgb *msg,
 			  uint32_t gsm411_msg_ref)
 {
 	uint8_t *smsp = msgb_sms(msg);
+	uint8_t *smsp_end = msgb_sms(msg) + msgb_l4len(msg);
 	struct gsm_sms *gsms;
 	unsigned int sms_alphabet;
 	uint8_t sms_mti, sms_vpf;
@@ -522,6 +523,12 @@ static int gsm340_rx_tpdu(struct gsm_trans *trans, struct msgb *msg,
 	if (!gsms)
 		return GSM411_RP_CAUSE_MO_NET_OUT_OF_ORDER;
 
+	if (smsp + 3 > smsp_end) {
+		LOG_TRANS(trans, LOGL_ERROR, "Length out of bounds\n");
+		rc = GSM411_RP_CAUSE_SEMANT_INC_MSG;
+		goto out;
+	}
+
 	/* invert those fields where 0 means active/present */
 	sms_mti = *smsp & 0x03;
 	sms_vpf = (*smsp & 0x18) >> 3;
@@ -551,6 +558,11 @@ static int gsm340_rx_tpdu(struct gsm_trans *trans, struct msgb *msg,
 		rc = GSM411_RP_CAUSE_SEMANT_INC_MSG;
 		goto out;
 	}
+	if (smsp + da_len_bytes > smsp_end) {
+		LOG_TRANS(trans, LOGL_ERROR, "Length out of bounds\n");
+		rc = GSM411_RP_CAUSE_SEMANT_INC_MSG;
+		goto out;
+	}
 	memset(address_lv, 0, sizeof(address_lv));
 	memcpy(address_lv, smsp, da_len_bytes);
 	/* mangle first byte to reflect length in bytes, not digits */
@@ -567,6 +579,11 @@ static int gsm340_rx_tpdu(struct gsm_trans *trans, struct msgb *msg,
 	}
 	smsp += da_len_bytes;
 
+	if (smsp + 2 > smsp_end) {
+		LOG_TRANS(trans, LOGL_ERROR, "Length out of bounds\n");
+		rc = GSM411_RP_CAUSE_SEMANT_INC_MSG;
+		goto out;
+	}
 	gsms->protocol_id = *smsp++;
 	gsms->data_coding_scheme = *smsp++;
 
@@ -578,14 +595,30 @@ static int gsm340_rx_tpdu(struct gsm_trans *trans, struct msgb *msg,
 
 	switch (sms_vpf) {
 	case GSM340_TP_VPF_RELATIVE:
+		if (smsp + 1 > smsp_end) {
+			LOG_TRANS(trans, LOGL_ERROR, "Length out of bounds\n");
+			rc = GSM411_RP_CAUSE_SEMANT_INC_MSG;
+			goto out;
+		}
 		sms_vp = smsp++;
 		break;
 	case GSM340_TP_VPF_ABSOLUTE:
 	case GSM340_TP_VPF_ENHANCED:
+		if (smsp + 1 > smsp_end) {
+			LOG_TRANS(trans, LOGL_ERROR, "Length out of bounds\n");
+			rc = GSM411_RP_CAUSE_SEMANT_INC_MSG;
+			goto out;
+		}
 		sms_vp = smsp;
 		/* the additional functionality indicator... */
-		if (sms_vpf == GSM340_TP_VPF_ENHANCED && *smsp & (1<<7))
+		if (sms_vpf == GSM340_TP_VPF_ENHANCED && *smsp & (1<<7)) {
 			smsp++;
+		}
+		if (smsp + 7 > smsp_end) {
+			LOG_TRANS(trans, LOGL_ERROR, "Length out of bounds\n");
+			rc = GSM411_RP_CAUSE_SEMANT_INC_MSG;
+			goto out;
+		}
 		smsp += 7;
 		break;
 	case GSM340_TP_VPF_NONE:
@@ -601,9 +634,15 @@ static int gsm340_rx_tpdu(struct gsm_trans *trans, struct msgb *msg,
 	 * may indicate either the number of septets, or the number of octets,
 	 * depending on Data Coding Scheme. We store TP-UDL value as-is,
 	 * so this should be kept in mind to avoid buffer overruns. */
+	if (smsp + 1 > smsp_end) {
+		LOG_TRANS(trans, LOGL_ERROR, "Length out of bounds\n");
+		rc = GSM411_RP_CAUSE_SEMANT_INC_MSG;
+		goto out;
+	}
 	gsms->user_data_len = *smsp++;
 	if (gsms->user_data_len > 0) {
 		if (sms_alphabet == DCS_7BIT_DEFAULT) {
+			uint8_t octet_len;
 			/* TP-UDL is indicated in septets (up to 160) */
 			if (gsms->user_data_len > GSM340_UDL_SPT_MAX) {
 				LOG_TRANS(trans, LOGL_NOTICE,
@@ -612,7 +651,13 @@ static int gsm340_rx_tpdu(struct gsm_trans *trans, struct msgb *msg,
 					  gsms->user_data_len, GSM340_UDL_SPT_MAX);
 				gsms->user_data_len = GSM340_UDL_SPT_MAX;
 			}
-			memcpy(gsms->user_data, smsp, gsm_get_octet_len(gsms->user_data_len));
+			octet_len = gsm_get_octet_len(gsms->user_data_len);
+			if (smsp + octet_len > smsp_end) {
+				LOG_TRANS(trans, LOGL_ERROR, "Length out of bounds\n");
+				rc = GSM411_RP_CAUSE_SEMANT_INC_MSG;
+				goto out;
+			}
+			memcpy(gsms->user_data, smsp, octet_len);
 			gsm_7bit_decode_n(gsms->text, sizeof(gsms->text),
 					  smsp, gsms->user_data_len);
 		} else {
@@ -623,6 +668,11 @@ static int gsm340_rx_tpdu(struct gsm_trans *trans, struct msgb *msg,
 					  "is too big, truncating to %u\n",
 					  gsms->user_data_len, GSM340_UDL_OCT_MAX);
 				gsms->user_data_len = GSM340_UDL_OCT_MAX;
+			}
+			if (smsp + gsms->user_data_len > smsp_end) {
+				LOG_TRANS(trans, LOGL_ERROR, "Length out of bounds\n");
+				rc = GSM411_RP_CAUSE_SEMANT_INC_MSG;
+				goto out;
 			}
 			memcpy(gsms->user_data, smsp, gsms->user_data_len);
 		}
@@ -687,7 +737,6 @@ static int gsm340_rx_tpdu(struct gsm_trans *trans, struct msgb *msg,
 	}
 out:
 	sms_free(gsms);
-
 	return rc;
 }
 
