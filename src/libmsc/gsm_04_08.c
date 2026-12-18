@@ -1049,6 +1049,8 @@ static int parse_gsm_auth_resp(uint8_t *res, uint8_t *res_len,
 	return 0;
 }
 
+/* Assumption: res is a buffer of at least 16 bytes.
+ * res_len is an out param containing how many bytes were written to res. */
 static int parse_umts_auth_resp(uint8_t *res, uint8_t *res_len,
 				struct msc_a *msc_a,
 				struct msgb *msg)
@@ -1087,6 +1089,12 @@ static int parse_umts_auth_resp(uint8_t *res, uint8_t *res_len,
 		LOG_MSC_A_CAT(msc_a, DMM, LOGL_ERROR,
 			      "MM R99 AUTHENTICATION RESPONSE: extended Auth Resp IE 0x%02x is too large: %u bytes\n",
 			      GSM48_IE_AUTH_RES_EXT, ie_len);
+		return -EINVAL;
+	}
+
+	if (2 + ie_len > data_len) {
+		LOG_MSC_A_CAT(msc_a, DMM, LOGL_ERROR, "MM AUTHENTICATION RESPONSE: "
+			      "message length=%u is too short\n", data_len);
 		return -EINVAL;
 	}
 
