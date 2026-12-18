@@ -1274,16 +1274,55 @@ int gsm0408_rcv_mm(struct msc_a *msc_a, struct msgb *msg)
 static int gsm48_rx_rr_pag_resp(struct msc_a *msc_a, struct msgb *msg)
 {
 	struct gsm_network *net = msc_a_net(msc_a);
-	struct gsm48_hdr *gh = msgb_l3(msg);
-	struct gsm48_pag_resp *pr =
-			(struct gsm48_pag_resp *)gh->data;
-	uint8_t classmark2_len = gh->data[1];
-	uint8_t *classmark2_buf = gh->data+2;
-	struct gsm48_classmark2 *cm2 = (void*)classmark2_buf;
+	struct gsm48_hdr *gh;
+	struct gsm48_pag_resp *pr;
 	bool is_utran;
 	struct vlr_subscr *vsub;
 	struct osmo_mobile_identity mi;
 	int rc;
+
+	/* NOTE: struct gsm48_pag_resp contains a 3-octet struct gsm48_classmark2,
+	 * but Phase 1 phones may actually send a 2-octet CM2 (GSM 04.08 Release 3.14.0 section 10.5.1.6). */
+
+	/* Make sure that content fits into the buffer up to (included):
+	 * L octet of Mobile Identity IE (Phase 1 with len(CM2)==2)
+	 * full Classmark2 IE (Phase 2 or Phase 1 with len(CM2)==3) */
+	if (msgb_l3len(msg) < sizeof(*gh) + sizeof(*pr) - 1) {
+		LOG_MSC_A(msc_a, LOGL_ERROR, "Rx PAGING RESPONSE: wrong message size (%u < %zu)\n",
+			  msgb_l3len(msg), sizeof(*gh) + sizeof(*pr));
+		return -EINVAL;
+	}
+
+	gh = (struct gsm48_hdr *)msgb_l3(msg);
+	pr = (struct gsm48_pag_resp *)gh->data;
+
+	switch (pr->cm2_len) {
+	case 2:
+		if (pr->cm2.rev_lev != 0) { /* len(CM2) == 2 only expected on Phase 1 phones */
+			LOG_MSC_A(msc_a, LOGL_ERROR, "Rx PAGING RESPONSE: wrong Classmark size (%u != %zu)\n",
+				  pr->cm2_len, sizeof(pr->cm2));
+			return -EINVAL;
+		}
+		break;
+	case 3:
+		/* Make sure that content fits into the buffer up to L octet of Mobile Identity IE (included) */
+		if (msgb_l3len(msg) < sizeof(*gh) + sizeof(*pr)) {
+			LOG_MSC_A(msc_a, LOGL_ERROR, "Rx PAGING RESPONSE: wrong message size (%u < %zu)\n",
+				msgb_l3len(msg), sizeof(*gh) + sizeof(*pr));
+			return -EINVAL;
+		}
+		break;
+	default:
+		LOG_MSC_A(msc_a, LOGL_ERROR, "Rx PAGING RESPONSE: wrong Classmark size (%u != %zu)\n",
+				pr->cm2_len, sizeof(pr->cm2));
+		return -EINVAL;
+	}
+
+	rc = osmo_mobile_identity_decode_from_l3(&mi, msg, false);
+	if (rc) {
+		LOG_MSC_A_CAT(msc_a, DRR, LOGL_ERROR, "Paging Response: cannot decode Mobile Identity\n");
+		return -EINVAL;
+	}
 
 	if (msc_a_is_establishing_auth_ciph(msc_a)) {
 		LOG_MSC_A_CAT(msc_a, DRR, LOGL_ERROR,
@@ -1294,12 +1333,6 @@ static int gsm48_rx_rr_pag_resp(struct msc_a *msc_a, struct msgb *msg)
 	if (msc_a_is_accepted(msc_a)) {
 		LOG_MSC_A_CAT(msc_a, DRR, LOGL_ERROR, "Ignoring Paging Response, conn already established\n");
 		return 0;
-	}
-
-	rc = osmo_mobile_identity_decode_from_l3(&mi, msg, false);
-	if (rc) {
-		LOG_MSC_A_CAT(msc_a, DRR, LOGL_ERROR, "Paging Response: cannot decode Mobile Identity\n");
-		return -EINVAL;
 	}
 
 	msc_a->complete_layer3_type = COMPLETE_LAYER3_PAGING_RESP;
@@ -1317,7 +1350,7 @@ static int gsm48_rx_rr_pag_resp(struct msc_a *msc_a, struct msgb *msg)
 			 msc_a_is_ciphering_to_be_attempted(msc_a),
 			 msc_a_is_ciphering_required(msc_a),
 			 pr->key_seq,
-			 osmo_gsm48_classmark2_is_r99(cm2, classmark2_len),
+			 osmo_gsm48_classmark2_is_r99(&pr->cm2, pr->cm2_len),
 			 is_utran);
 
 	/* From vlr_proc_acc_req() we expect an implicit dispatch of PR_ARQ_E_START we expect
@@ -1334,8 +1367,8 @@ static int gsm48_rx_rr_pag_resp(struct msc_a *msc_a, struct msgb *msg)
 		return -EIO;
 	}
 
-	vsub->classmark.classmark2 = *cm2;
-	vsub->classmark.classmark2_len = classmark2_len;
+	vsub->classmark.classmark2 = pr->cm2;
+	vsub->classmark.classmark2_len = pr->cm2_len;
 	return 0;
 }
 
